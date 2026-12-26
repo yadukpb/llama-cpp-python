@@ -296,6 +296,89 @@ def test_draft_model_scores_buffer_sized_for_n_ctx(llama_cpp_transformer_model_p
     assert output["choices"][0]["text"]
 
 
+def test_draft_model_scores_buffer_uses_actual_n_ctx(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    model_file = tmp_path / "dummy.gguf"
+    model_file.write_bytes(b"")
+
+    class _DummyModel:
+        def __init__(self, *args, **kwargs):
+            self.model = None
+
+        def n_ctx_train(self):
+            return 64
+
+        def n_vocab(self):
+            return 32
+
+        def token_nl(self):
+            return 10
+
+        def token_eos(self):
+            return 2
+
+        def token_bos(self):
+            return 1
+
+        def metadata(self):
+            return {}
+
+        def token_get_text(self, token_id):
+            return ""
+
+        def close(self):
+            pass
+
+    class _DummyContext:
+        def __init__(self, *args, **kwargs):
+            self.ctx = None
+
+        def n_ctx(self):
+            return 96
+
+        def close(self):
+            pass
+
+    class _DummyBatch:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(llama_cpp.Llama, "_Llama__backend_initialized", True)
+    monkeypatch.setattr(llama_cpp.internals, "LlamaModel", _DummyModel)
+    monkeypatch.setattr(llama_cpp.internals, "LlamaContext", _DummyContext)
+    monkeypatch.setattr(llama_cpp.internals, "LlamaBatch", _DummyBatch)
+    monkeypatch.setattr(
+        llama_cpp.llama.llama_cpp, "llama_model_is_recurrent", lambda _model: False
+    )
+    monkeypatch.setattr(
+        llama_cpp.llama.llama_cpp, "llama_model_is_hybrid", lambda _model: False
+    )
+    monkeypatch.setattr(
+        llama_cpp.internals,
+        "LlamaTokenDataArray",
+        lambda n_vocab: SimpleNamespace(n_vocab=n_vocab),
+    )
+
+    llm = llama_cpp.Llama(
+        model_path=str(model_file),
+        n_ctx=128,
+        n_batch=16,
+        draft_model=object(),
+        logits_all=False,
+        tokenizer=SimpleNamespace(),
+        verbose=False,
+    )
+    try:
+        assert llm._logits_all is True
+        assert llm.scores.shape == (96, 32)
+    finally:
+        llm.close()
+
+
 def test_real_llama_repeated_prompt_cache(llama_cpp_model_path):
     model = llama_cpp.Llama(
         llama_cpp_model_path,
@@ -674,7 +757,7 @@ def test_real_llama_embeddings(llama_cpp_embedding_model_path):
         n_threads=multiprocessing.cpu_count(),
         n_threads_batch=multiprocessing.cpu_count(),
         logits_all=False,
-        flash_attn=True,
+        flash_attn=False,
         embedding=True,
     )
     embedding = model.embed("Hello World")
